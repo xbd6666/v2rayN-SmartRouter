@@ -1,0 +1,10 @@
+* text=auto
+# Preserve the bytes of the v1.0 sources, including verbatim XAML and manifest.
+src/*.cs -text whitespace=cr-at-eol
+src/*.manifest -text whitespace=cr-at-eol
+tests/*.cs text eol=crlf
+*.ps1 text eol=lf
+*.md text eol=lf
+LICENSE text eol=lf
+*.ico binary
+*.png binary
