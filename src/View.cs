@@ -21,7 +21,7 @@ using Row = System.Collections.Generic.Dictionary<string, string>;
 
 [assembly: System.Reflection.AssemblyTitle("轻舟 · 智能选路助手")]
 [assembly: System.Reflection.AssemblyProduct("Qingzhou")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
 namespace QZ
 {
     partial class Desk : Window
@@ -289,7 +289,7 @@ namespace QZ
             DockPanel.SetDock(brand, Dock.Top);
             side.Children.Add(brand);
             foot = T("", 12, Soft);
-            var bottom = Pad(S(foot, Rule(), Pair(T("轻舟   1.0", 12, Soft), Btn("退出", Exit))), 5);
+            var bottom = Pad(S(foot, Rule(), Pair(T("轻舟   1.0.1", 12, Soft), Btn("退出", Exit))), 5);
             DockPanel.SetDock(bottom, Dock.Bottom);
             side.Children.Add(bottom);
             nav = S();
@@ -317,6 +317,10 @@ namespace QZ
                             try
                             {
                                 engine.Start();
+                            }
+                            catch (EntryProblem problem)
+                            {
+                                engine.EntryFailure = problem;
                             }
                             catch (Exception ex)
                             {
@@ -356,10 +360,11 @@ namespace QZ
                 };
                 timer.Tick += (s, a) =>
                 {
-                    if (!IsVisible || !IsActive || choice?.IsDropDownOpen == true)
-                        return;
                     try
                     {
+                        NotifyEntryFailures();
+                        if (!IsVisible || !IsActive || choice?.IsDropDownOpen == true)
+                            return;
                         if (E != null && (page == 0 || page == 2 || page == 3))
                         {
                             if (E != null && !E.Running && DateTime.Now - E.LastSync > TimeSpan.FromMinutes(1))
@@ -383,6 +388,26 @@ namespace QZ
             Render();
         }
 
+        void NotifyEntryFailures()
+        {
+            bool changed = false;
+            foreach (var engine in engines)
+            {
+                var problem = engine.EntryFailure;
+                if (engine.Running || !engine.P.Enabled || problem == null)
+                    continue;
+                engine.P.Enabled = false;
+                changed = true;
+                tray?.ShowBalloonTip(5000, "轻舟 · " + engine.P.Name + " 已停用", problem.Message, Forms.ToolTipIcon.Warning);
+            }
+            if (!changed)
+                return;
+            local.Save();
+            if (page == 0 || page == 2 || page == 3 || (page == 1 && showingPolicies))
+                Render(false);
+        }
+
+        bool showingPolicies;
         DateTime previousTick;
         string previousStatus;
         bool openCombo() => Keyboard.FocusedElement is ComboBox c && c.IsDropDownOpen;
@@ -435,7 +460,14 @@ namespace QZ
             }
         }
 
-        bool Ask(string text) => MessageBox.Show(text, "轻舟", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        bool Ask(string text)
+        {
+#if TESTS
+            if (test)
+                return TestConfirm?.Invoke(text) ?? false;
+#endif
+            return MessageBox.Show(text, "轻舟", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
         void Exit()
         {
             if (engines.Any(x => x.Running) && !Ask("退出会断开经过轻舟的连接。请先在 v2rayN 切到普通节点。确定退出？"))
@@ -500,6 +532,8 @@ namespace QZ
             Add(Pair(T(pages[page], 25, Ink, true), E == null ? Pill("首次设置") : (UIElement)choice));
             if (!string.IsNullOrEmpty(message))
                 Add(Box(Pair(T(message, 13, Green), Btn("知道了", () => Note(""))), Mint, 12, 10, Mint));
+            if (page != 1 && E != null && !E.Running && E.EntryFailure != null)
+                Add(EntryWarning(E));
             if (E != null && !string.IsNullOrEmpty(E.Issue))
                 Add(Box(T(E.Issue, 13, Red), "#FFF3ED", 12, 10, "#F5E6D7"));
             if (page == 5)
@@ -564,6 +598,11 @@ namespace QZ
             speed.IsEnabled = !e.Measuring && !e.Once;
             var title = e.Running ? n?.Name ?? "正在检测可用节点" : h.Last.Year > 2000 ? "上次优选 · " + (n?.Name ?? "暂无可用节点") : "策略已就绪";
             var desc = e.Once ? "单次测速结束后将自动停止，不会接管你的代理。" : e.Running && e.Target == 0 ? "等待检测成功后再到 v2rayN 选择此入口。" : !e.Running ? (active ? "v2rayN 正在使用此入口，请启动策略以恢复代理。" : "先启动，等显示优选节点后，在 v2rayN 选择「" + p.Name + "」。") : active ? "v2rayN 已选择本策略。" : "已选好线路。在 v2rayN 选择「" + p.Name + "」即可接入。";
+            if (!e.Running && e.EntryFailure != null)
+            {
+                title = e.EntryFailure is MissingEntry ? "需要修复本机入口" : "请检查本机入口";
+                desc = "处理上方提示后即可重新启动。其他策略可以继续运行。";
+            }
             var head = S(H(Pill(e.Status, e.Running), Pad(T("每 " + o.Minutes + " 分钟测速", 12, Green), 10)), Pad(T(title, 21, Ink, true), 0, 14, 0, 6), T(desc, 13, Soft), Pad(H(start, Pad(speed, 10)), 0, 19));
             Add(Box(Cols(new double[] { -1, 0 }, head, Graphic()), "#E9F7F1", 22, 15, "#D6EDE4"));
             Add(Cols(new double[] { -1, -1, -1 }, Pad(Card("下载速度", Num(m.Speed(), "0.00"), "MB/s", "\uE896"), 0, 0, 7), Pad(Card("平均响应", Num(m.Delay()), "毫秒", "\uE945"), 6, 0, 6), Pad(Card("稳定评分", Num(m.Stability()), "/ 100", "\uE73E"), 7)));
@@ -574,6 +613,65 @@ namespace QZ
             Add(Pair(T("最近动态", 16, Ink, true), Btn("全部记录", () => Go(3))));
             var ev = h.Events.FirstOrDefault();
             Add(T(ev == null ? "启动或测速后，这里会显示选路和网络变化。" : When(ev.Time) + "    " + ev.Text, 13, Soft));
+        }
+
+        Border EntryWarning(Engine engine)
+        {
+            var problem = engine.EntryFailure;
+            var detail = T(problem.Message, 13, Red);
+            if (problem is MissingEntry)
+                return Box(Pair(detail, Btn("修复入口", () => RepairEntry(engine), true)), "#FFF3ED", 12, 10, "#F5E6D7");
+            return Box(detail, "#FFF3ED", 12, 10, "#F5E6D7");
+        }
+
+        bool RepairEntry(Engine engine, bool startAfter = false)
+        {
+            if (engine.Running)
+                throw new Hint("请先停止此策略，再修复入口。");
+            engine.InspectEntry();
+            if (engine.EntryFailure == null)
+            {
+                Note("本机入口已存在，未修改配置。");
+                return false;
+            }
+            if (!(engine.EntryFailure is MissingEntry))
+                throw engine.EntryFailure;
+            var p = engine.P;
+            string action = startAfter ? "修复后继续本次操作" : "只修复入口，暂不启动";
+            if (!Ask("「" + p.Name + "」在 v2rayN 中的本机入口已丢失。\n\n将先备份配置，再用原端口 "
+                + p.Port + " 重建入口，保留偏好和历史。不会切换 v2rayN 当前节点。\n\n" + action + "，是否继续？"))
+                return false;
+
+            src.Repair(p);
+            engine.ReloadStopped();
+            if (engine.EntryFailure != null)
+                throw engine.EntryFailure;
+            if (p.Enabled)
+            {
+                p.Enabled = false;
+                local.Save();
+            }
+            if (!startAfter)
+                Go(1, "已修复「" + p.Name + "」。如需刷新 v2rayN 列表，请切换一次订阅标签。");
+            return true;
+        }
+
+        bool StartWithRepair(Engine engine, bool once)
+        {
+            try
+            {
+                engine.Start(once);
+            }
+            catch (MissingEntry)
+            {
+                if (!RepairEntry(engine, true))
+                {
+                    Render(false);
+                    return false;
+                }
+                engine.Start(once);
+            }
+            return true;
         }
 
         void Toggle()
@@ -588,7 +686,8 @@ namespace QZ
             }
             else
             {
-                e.Start();
+                if (!StartWithRepair(e, false))
+                    return;
                 e.P.Enabled = true;
             }
 
@@ -602,13 +701,14 @@ namespace QZ
                 throw new Hint("正在测速，请等待本轮完成。");
             if (!Ask("将逐个测试 " + E.Candidates().Count + " 个节点，预计最多下载 " + E.P.Settings.MB * E.Candidates().Count + " MB 测试数据，另有连接开销。继续吗？"))
                 return;
-            E.Start(true);
-            Go(0);
+            if (StartWithRepair(E, true))
+                Go(0);
         }
 
         string SubName(string id) => src.Subs().FirstOrDefault(x => x["Id"] == id)?.Get("Remarks") ?? "订阅未启用";
         void Manage()
         {
+            showingPolicies = true;
             bool first = E == null;
             var found = src != null && src.Exists;
             Add(Box(S(Pair(T(first ? "1   找到 v2rayN" : "当前 v2rayN", 16, Ink, true), Btn(found ? "更换目录" : "选择程序", Browse, !found, "\uE8B7")), Pad(T(found ? src.Root : "选择电脑里的 v2rayN.exe，轻舟会自动读取可用订阅。", 13, Soft), 0, 7))));
@@ -633,6 +733,7 @@ namespace QZ
 
             Add(Pair(T("我的策略", 17, Ink, true), Btn("新建策略", () =>
             {
+                showingPolicies = false;
                 body.Children.Clear();
                 Add(Pair(T("新建策略", 22, Ink, true), Btn("返回", () => Go(1))));
                 Setup(src.Subs());
@@ -641,7 +742,22 @@ namespace QZ
             {
                 var p = e.P;
                 int num = engines.IndexOf(e);
-                Add(Box(S(Pair(T(p.Name, 17, Ink, true), Pill(e.Status, e.Running)), Pad(T(SubName(p.Sub) + "    ·    " + e.Candidates().Count + " 个候选    ·    本机端口 " + p.Port + "    ·    每 " + p.Settings.Minutes + " 分钟测速", 13, Soft), 0, 9), Rule(), Pair(H(Btn(e.Running ? "停止" : "启动", () =>
+                if (!e.Running)
+                {
+                    try
+                    {
+                        e.InspectEntry();
+                    }
+                    catch (Exception ex)
+                    {
+                        // 读库失败不等于入口丢失，不提供重建或删除操作。
+                        Add(Box(S(T(p.Name, 17, Ink, true), T(J.Error(ex), 13, Red))));
+                        continue;
+                    }
+                }
+                bool broken = !e.Running && e.EntryFailure != null;
+                var warning = broken ? Pad(EntryWarning(e), 0, 10) : null;
+                Add(Box(S(Pair(T(p.Name, 17, Ink, true), Pill(broken ? "入口异常" : e.Status, e.Running)), warning, Pad(T(SubName(p.Sub) + "    ·    " + e.Candidates().Count + " 个候选    ·    本机端口 " + p.Port + "    ·    每 " + p.Settings.Minutes + " 分钟测速", 13, Soft), 0, 9), Rule(), Pair(H(Btn(e.Running ? "停止" : "启动", () =>
                 {
                     index = num;
                     Toggle();
@@ -717,8 +833,19 @@ namespace QZ
             if (local.Policies.Count != 0)
             {
                 using (var db = new Db(s.Database))
+                {
                     foreach (var p in local.Policies)
-                        s.Entry(p, db);
+                    {
+                        try
+                        {
+                            s.Entry(p, db);
+                        }
+                        catch (MissingEntry) when (string.Equals(s.Root, local.Root, StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 同一目录内丢失的入口，可在策略管理中单独修复。
+                        }
+                    }
+                }
             }
 
             src = s;
@@ -735,6 +862,17 @@ namespace QZ
         {
             if (src == null)
                 throw new Hint("请先选择原 v2rayN 目录。");
+            if (E != null && !E.Running)
+            {
+                E.InspectEntry();
+                if (E.EntryFailure is MissingEntry)
+                {
+                    RepairEntry(E);
+                    return;
+                }
+                if (E.EntryFailure != null)
+                    throw E.EntryFailure;
+            }
             int count = 0;
             foreach (var r in src.Orphans().Where(r => !local.Policies.Any(p => p.Id == r["IndexId"])))
             {
@@ -753,6 +891,11 @@ namespace QZ
                 count++;
             }
 
+            if (count == 0)
+            {
+                Go(1, "没有待绑定的入口。若某个入口已删除，请在对应策略下点「修复入口」。");
+                return;
+            }
             local.Root = src.Root;
             local.Save();
             Go(1, "已重新关联 " + count + " 个入口，保持停用。可导入偏好恢复参数。");
@@ -762,6 +905,7 @@ namespace QZ
         {
             if (e.Running)
                 throw new Hint("请先停止这个策略再改名。");
+            showingPolicies = false;
             body.Children.Clear();
             var name = Field(e.P.Name);
             name.MaxLength = 80;
@@ -779,16 +923,42 @@ namespace QZ
         {
             if (e.Running)
                 throw new Hint("请先停止此策略，再删除。");
-            if (!Ask("删除「" + e.P.Name + "」及它的本地记录？会先备份 v2rayN 配置，保留其他所有节点。"))
+            e.InspectEntry();
+            bool localOnly = e.EntryFailure != null;
+            if (src.Active() == e.P.Id)
+                throw new Hint("请先在 v2rayN 切到其他节点，再删除这个策略。");
+            string prompt = localOnly
+                ? "入口已丢失或不匹配。只移除「" + e.P.Name + "」的轻舟设置和历史？v2rayN 中的所有记录都会保留。"
+                : "删除「" + e.P.Name + "」及它的本地记录？会先备份 v2rayN 配置，保留其他所有节点。";
+            if (!Ask(prompt))
                 return;
-            src.Change(e.P, "delete", e.P.Name);
-            local.Policies.Remove(e.P);
+            if (localOnly)
+            {
+                if (src.Active() == e.P.Id)
+                    throw new Hint("当前入口正在使用，已取消移除。");
+                e.InspectEntry();
+                if (e.EntryFailure == null)
+                    throw new Hint("入口已恢复，已取消移除。请重新检查。");
+            }
+            else
+                src.Change(e.P, "delete", e.P.Name);
+
+            int position = local.Policies.IndexOf(e.P);
+            local.Policies.RemoveAt(position);
+            try
+            {
+                local.Save();
+            }
+            catch
+            {
+                local.Policies.Insert(position, e.P);
+                throw;
+            }
             engines.Remove(e);
             index = 0;
-            local.Save();
             if (File.Exists(e.FileName))
                 File.Delete(e.FileName);
-            Go(1, "该策略的入口已删除。");
+            Go(1, localOnly ? "已移除本地策略，v2rayN 配置未改动。" : "该策略的入口已删除。");
         }
 
         void Ranking()
@@ -1028,7 +1198,7 @@ namespace QZ
             Item("环境诊断", src?.Root ?? "还未找到 v2rayN。", Btn("选择程序", Browse), Btn("检查环境", Diagnose, true));
             Item("登录时启动", Auto() == Command ? "已开启。登录后在托盘运行。" : "未开启。默认仅在你打开时运行。", Btn(Auto() == Command ? "关闭自启动" : "开启自启动", Startup));
             if (src != null)
-                Item("v2rayN 配置保护", "创建、改名、删除前自动备份。备份含私密信息，请勿发送。", Btn("恢复说明", RestoreInfo), Btn("立即备份", () => Note("已校验备份，位置为 " + src.Backup())));
+                Item("v2rayN 配置保护", "创建、修复、改名、删除前自动备份。备份含私密信息，请勿发送。", Btn("恢复说明", RestoreInfo), Btn("立即备份", () => Note("已校验备份，位置为 " + src.Backup())));
             if (E != null)
             {
                 Item("迁移选路偏好", "仅传输当前策略的参数。不会导出节点、订阅和账号。", Btn("导入", Import), Btn("导出", Export));
@@ -1037,7 +1207,7 @@ namespace QZ
             }
 
             if (src != null)
-                Item("已有入口", "移动程序或本地设置丢失后，重新识别已创建的入口。", Btn("重新绑定", Recover));
+                Item("已有入口", "找回现有入口，或修复当前策略丢失的入口。", Btn("重新绑定", Recover));
         }
 
         void Diagnose()

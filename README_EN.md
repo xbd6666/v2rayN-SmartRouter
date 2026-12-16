@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**　|　[Download v1.0 source](https://github.com/xbd6666/v2rayN-SmartRouter/archive/refs/tags/v1.0.zip) · [Changelog](CHANGELOG.md)
 
-[![v1.0](https://img.shields.io/badge/version-1.0-087f68)](https://github.com/xbd6666/v2rayN-SmartRouter/releases/tag/v1.0)
+[![v1.0.1](https://img.shields.io/badge/version-1.0.1-087f68)](CHANGELOG.md)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-1769aa)
 ![.NET Framework 4.8](https://img.shields.io/badge/.NET_Framework-4.8-6247aa)
 [![MIT](https://img.shields.io/badge/license-MIT-087f68)](LICENSE)
@@ -69,11 +69,15 @@ For a smaller data budget, try 1 MB every 240 minutes. The same ten candidates w
 
 - Health checks go through candidate nodes to `www.google.com/generate_204` with `cp.cloudflare.com/generate_204` as a fallback. Speed tests use `speed.cloudflare.com/__down`. Qingzhou counts response body bytes and discards the content. Unreachable test sites can affect scores.
 - Qingzhou uses authenticated loopback connections and passes configuration to a separate Xray process through standard input. Use trusted copies of v2rayN and Xray. No subscriptions, nodes or third-party executables are bundled.
-- Before creating, renaming or deleting a profile, Qingzhou backs up the database and GUI configuration under the v2rayN `backups` directory. Keep backups, `guiConfigs`, `Local` and SOCKS credentials private. For bug reports use **工具 → 导出脱敏日志** (Tools → Export redacted logs) and review the file before sharing.
+- Before creating, repairing, renaming or deleting a profile, Qingzhou backs up the database and GUI configuration under the v2rayN `backups` directory. Keep backups, `guiConfigs`, `Local` and SOCKS credentials private. For bug reports use **工具 → 导出脱敏日志** (Tools → Export redacted logs) and review the file before sharing.
 
 ## Frequently asked questions
 
 **Why are some nodes skipped?** Common VLESS and Trojan profiles with TLS or Reality support RAW, HTTP headers and XHTTP. Fixed-port Hysteria2 with TLS and optional Salamander is also supported. Unsupported options include TUIC, AnyTLS, port hopping, insecure certificate settings, custom certificates, custom XHTTP parameters and chained subscriptions. You may need to exclude a node again after its transport changes.
+
+**What if the local profile was deleted?** Starting with 1.0.1, choose **策略管理 → 修复入口** (Policy management → Repair profile). You can also click **启动** (Start) and confirm the repair to continue. Qingzhou backs up the configuration, keeps the original port, policy ID, preferences and history, and generates a new password. The selected v2rayN node stays unchanged. Switch subscription tabs to refresh the list.
+
+If the profile disappears while running, the affected policy stops at the next sync and reports the problem. Resolve name, port, account or ID conflicts before retrying. To discard a broken association, click **删除** (Delete) and confirm local-only removal. Switch away from the policy in v2rayN first if it is still selected.
 
 **The profile is missing or no node works.** Switch subscription tabs and return. If necessary, restart v2rayN when a brief interruption is acceptable. Avoid creating duplicates. Check that the subscription is enabled, then open **工具 → 检查环境** (Tools → Check environment). Check whether your TUN, routing or firewall rules interfere with Xray.
 

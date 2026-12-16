@@ -140,6 +140,23 @@ namespace QZ
         public string Status = "已停用", Issue = "";
         public volatile bool Measuring, Running;
         public bool Once => Running && temporary;
+        public volatile EntryProblem EntryFailure;
+
+        // 自动检测只读。仅用户确认修复时才写入 v2rayN。
+        public void InspectEntry()
+        {
+            if (Running)
+                return;
+            try
+            {
+                source.VerifyEntry(P);
+                EntryFailure = null;
+            }
+            catch (EntryProblem problem)
+            {
+                EntryFailure = problem;
+            }
+        }
 
         public int Progress, Total;
         public long Memory => pool?.Core?.Alive == true ? pool.Core.Memory : 0;
@@ -196,6 +213,7 @@ namespace QZ
                 return;
             try
             {
+                InspectEntry();
                 All = Node.Read(source.Rows(P.Sub));
                 LastSync = DateTime.Now;
                 Issue = "";
@@ -234,12 +252,31 @@ namespace QZ
 
             P.Settings.Validate();
             source.Check();
-            using (var db = new Db(source.Database))
-                pass = source.Entry(P, db)["Password"];
-            ReloadStopped();
+            try
+            {
+                using (var db = new Db(source.Database))
+                    pass = source.Entry(P, db)["Password"];
+            }
+            catch (EntryProblem problem)
+            {
+                EntryFailure = problem;
+                throw;
+            }
+            All = Node.Read(source.Rows(P.Sub));
+            LastSync = DateTime.Now;
             if (Candidates().Count == 0)
                 throw new Hint("没有可用候选。请更新订阅，或在「节点」中恢复至少一项。");
-            relay = new Relay(once ? 0 : P.Port);
+            try
+            {
+                relay = new Relay(once ? 0 : P.Port);
+            }
+            catch (System.Net.Sockets.SocketException) when (!once)
+            {
+                EntryFailure = Source.PortProblem(P);
+                throw EntryFailure;
+            }
+
+            EntryFailure = null;
             manual = temporary = once;
             Running = true;
             Status = "准备检测";
@@ -270,17 +307,18 @@ namespace QZ
         public void Dispose() => Stop();
         public void Sync()
         {
+            using (var db = new Db(source.Database))
+            {
+                if (source.Entry(P, db)["Password"] != pass)
+                    throw new EntryProblem("本机入口的密码已更改。请核对后重新启动策略。");
+            }
+
             if (!source.Subs().Any(x => x["Id"] == P.Sub))
-                throw new Hint("订阅已停用或删除，请先检查 v2rayN。");
+                throw new EntryProblem("订阅已停用或删除，请先检查 v2rayN。");
             var all = Node.Read(source.Rows(P.Sub));
             var nodes = all.Where(n => n.Skip == null && !P.Excluded.Contains(n.Key)).ToList();
             if (nodes.Count == 0)
                 throw new Hint("订阅没有可用节点，请检查更新或排除列表。");
-            using (var db = new Db(source.Database))
-            {
-                if (source.Entry(P, db)["Password"] != pass)
-                    throw new Hint("本机入口已更改，请重新启动策略。");
-            }
 
             if (pool != null && pool.Core.Alive && nodes.Select(n => n.Key).OrderBy(k => k).SequenceEqual(pool.Nodes.Select(n => n.Key).OrderBy(k => k)))
             {
@@ -342,7 +380,7 @@ namespace QZ
 #if TESTS
     internal void TestCrash(){pool?.Core.Dispose();}
     internal string SimulatedFailure;
-    internal bool FastRefresh;
+    internal volatile bool FastRefresh;
 #endif
         public int Target => relay?.Target ?? 0;
         public int Listen => relay?.Port ?? 0;
@@ -537,6 +575,17 @@ namespace QZ
                         catch (OperationCanceledException)when (token.IsCancellationRequested)
                         {
                             break;
+                        }
+                        catch (EntryProblem problem)
+                        {
+                            // 不再每隔 5 秒重试一个已不存在的入口。只停止当前策略。
+                            lock (Gate)
+                            {
+                                relay.Target = 0;
+                                EntryFailure = problem;
+                                H.Add("异常", problem.Message);
+                            }
+                            return;
                         }
                         catch (Exception e)
                         {

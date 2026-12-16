@@ -35,6 +35,12 @@ Use Windows x64 with a .NET SDK and the .NET Framework 4.8 Targeting Pack. The s
 
 [Build.ps1](../src/Build.ps1) 使用 [app.manifest](../src/app.manifest) 和 [app.ico](../src/app.ico)。如需重新生成图标，可运行 [Icon.ps1](../src/Icon.ps1)。The icon script redraws and overwrites the application icon. It is optional.
 
+## 入口修复测试 · Profile repair tests
+
+在隔离副本上，`ui` 会删除测试入口，覆盖保留统计、无统计、拒绝修复、冲突、备份失败和写入回滚。`full` 还会验证修复后继续启动、认证 HTTPS 请求、运行中再次丢失、单次告警及恢复。测试前请确认副本与原目录不同。
+
+The `ui` suite simulates missing profiles with and without statistics and checks cancellation, conflicts, backup failure and rollback on a private copy. The `full` suite also exercises startup after repair, authenticated HTTPS, removal during operation, a single error notification and recovery.
+
 ## 可选集成测试 · Optional integration tests
 
 **仅使用有权测试的独立环境。** [Tests.cs](../tests/Tests.cs) 的 `ui`、`full` 和 `net` 会把 v2rayN 配置、数据库和程序复制到一个尚不存在的私有测试目录。测试文件、截图和输出可能包含真实节点信息。请在仓库外运行，使用后妥善清理，切勿上传。`full` 和 `net` 会产生真实流量。

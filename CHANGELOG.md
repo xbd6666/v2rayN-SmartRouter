@@ -1,5 +1,15 @@
 # 更新记录 · Changelog
 
+## v1.0.1 · 2026-12-16
+
+- 入口丢失时支持在「策略管理」修复，也可从启动、测速或重新绑定继续修复。先备份，保留端口、统计、偏好与历史。
+- 运行中检测到入口失效时，只停止受影响的策略，提示一次。可单独移除失效的本地策略。
+- 增加冲突保护、备份失败与事务回滚测试，验证修复后可通过入口访问 HTTPS。
+
+- Repair missing local profiles from policy management, start, speed test or rebind. Back up first and retain the port, statistics, preferences and history.
+- Stop only the affected policy on a broken binding, notify once and support local-only removal.
+- Test conflicts, backup failures, rollback and authenticated HTTPS after repair.
+
 ## [v1.0](https://github.com/xbd6666/v2rayN-SmartRouter/releases/tag/v1.0) · 2026-12-16
 
 ### 轻舟首次公开发布

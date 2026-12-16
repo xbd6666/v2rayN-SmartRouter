@@ -24,6 +24,17 @@ namespace QZ
         }
     }
 
+    // 入口问题需要用户处理，重试网络请求无法修复。
+    class EntryProblem : Hint
+    {
+        public EntryProblem(string message) : base(message) { }
+    }
+
+    sealed class MissingEntry : EntryProblem
+    {
+        public MissingEntry() : base("v2rayN 中的本机入口已丢失。请在「策略管理」点「修复入口」。") { }
+    }
+
     static class J
     {
         public static string Text(object v) => new JavaScriptSerializer
@@ -132,7 +143,7 @@ namespace QZ
         }
     }
 
-    // 通过 Windows 自带的 SQLite，日常只读。写操作只用于创建、改名、删除本程序的入口。
+    // 通过 Windows 自带的 SQLite，日常只读。仅在用户确认后增删、修复或改名本程序的入口。
     sealed class Db : IDisposable
     {
         const string D = "winsqlite3.dll";
@@ -415,11 +426,73 @@ namespace QZ
 
         public Row Entry(Policy p, Db db)
         {
-            var r = db.Q("select * from ProfileItem where IndexId=? and Subid=? and IsSub=0 and ConfigType=4 and Address='127.0.0.1' and Username=? and Port=?", p.Id, p.Sub, p.Owner, p.Port.ToString()).SingleOrDefault();
-            if (r == null || r.Get("Password").Length < 24 || !p.Owner.StartsWith("qz_"))
-                throw new Hint("找不到本策略的本机入口。检查 v2rayN 目录，或在「工具」中重新绑定已有入口。");
-            return r;
+            // 按 ID 区分「已删除」和「仍存在但身份不符」。后者绝不能当空位重建。
+            var row = db.Q("select * from ProfileItem where IndexId=?", p.Id).SingleOrDefault();
+            if (row == null)
+                throw new MissingEntry();
+            if (row.Get("Subid") != p.Sub || row.Get("IsSub") != "0" || row.Get("ConfigType") != "4"
+                || row.Get("Address") != "127.0.0.1" || row.Get("Username") != p.Owner
+                || row.Int("Port") != p.Port || p.Port < 1 || p.Port > 65535
+                || !(p.Owner?.StartsWith("qz_", StringComparison.Ordinal) ?? false) || row.Get("Password").Length < 24)
+                throw new EntryProblem("同一编号的入口与轻舟记录不符。请核对 v2rayN 目录、订阅、端口和账号，轻舟不会覆盖该记录。");
+            return row;
         }
+
+        public void VerifyEntry(Policy p)
+        {
+            using (var db = new Db(Database))
+                Entry(p, db);
+        }
+
+        static void RequireSubscription(Policy p, Db db)
+        {
+            if (!db.Q("select 1 from SubItem where Id=? and Enabled=1", p.Sub).Any())
+                throw new EntryProblem("原订阅已停用或删除。请先在 v2rayN 中恢复原订阅。");
+            if (db.Q("select 1 from SubItem where Id=? and (coalesce(PrevProfile,'')<>'' or coalesce(NextProfile,'')<>'')", p.Sub).Any())
+                throw new EntryProblem("这个订阅已配置前置或后置代理，暂时不能使用独立选路。");
+        }
+
+        static void CheckVacancy(Policy p, Db db)
+        {
+            if (db.Q("select 1 from ProfileItem where IndexId=? or Username=?", p.Id, p.Owner).Any())
+                throw new EntryProblem("该编号或账号已有记录。请重新检查入口，轻舟不会覆盖现有配置。");
+            if (db.Q("select 1 from ProfileItem where Subid=? and Remarks=?", p.Sub, p.Name).Any())
+                throw new EntryProblem("订阅中已有同名配置。请先在 v2rayN 中核对名称，再修复。");
+            if (db.Q("select 1 from ProfileItem where Address in ('127.0.0.1','localhost','::1') and Port=?", p.Port.ToString()).Any())
+                throw new EntryProblem("端口 " + p.Port + " 已被其他本机入口使用。请先检查 v2rayN 配置。");
+        }
+
+        // 仅重建轻舟签发且确实缺失的本机入口。保留 ID，历史和排除项仍属于原策略。
+        public void Repair(Policy p)
+        {
+            Check();
+            if (!Regex.IsMatch(p.Id ?? "", @"\A[45][0-9]{18}\z")
+                || !Regex.IsMatch(p.Owner ?? "", @"\Aqz_[0-9A-F]{16}\z")
+                || string.IsNullOrWhiteSpace(p.Sub) || p.Port < 20000 || p.Port >= 44000)
+                throw new EntryProblem("策略标识或端口异常，无法确认入口归属。请检查原来的本机设置。");
+            using (var db = new Db(Database))
+            {
+                RequireSubscription(p, db);
+                CheckVacancy(p, db);
+            }
+            using (var reservation = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+            {
+                try
+                {
+                    reservation.ExclusiveAddressUse = true;
+                    reservation.Bind(new IPEndPoint(IPAddress.Loopback, p.Port));
+                }
+                catch (SocketException)
+                {
+                    throw PortProblem(p);
+                }
+
+                WriteEntry(p, "repair", p.Name);
+            }
+        }
+
+        public static EntryProblem PortProblem(Policy p) =>
+            new EntryProblem("本机端口 " + p.Port + " 被占用或不可用。请关闭占用该端口的程序后重试。");
 
         public List<Row> Orphans()
         {
@@ -462,10 +535,16 @@ namespace QZ
         public void Change(Policy p, string op, string name)
         {
             Check();
-            if (string.IsNullOrWhiteSpace(name) || name.Length > 80 || name.Any(char.IsControl))
-                throw new Hint("请为策略起一个 1 到 80 字的名称。");
             if (op != "create" && op != "delete" && op != "rename")
                 throw new ArgumentException();
+            WriteEntry(p, op, name);
+        }
+
+        void WriteEntry(Policy p, string op, string name)
+        {
+            bool insert = op == "create" || op == "repair";
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 80 || name.Any(char.IsControl))
+                throw new Hint("请为策略起一个 1 到 80 字的名称。");
             if (op == "delete" && Active() == p.Id)
                 throw new Hint("请先在 v2rayN 切到其他节点，再删除这个策略。");
             Backup();
@@ -474,19 +553,20 @@ namespace QZ
                 db.Q("begin immediate");
                 try
                 {
-                    if (op != "create")
+                    if (!insert)
                         Entry(p, db);
-                    if (op != "delete" && db.Q("select 1 from ProfileItem where Subid=? and Remarks=? and IndexId<>?", p.Sub, name, p.Id).Count != 0)
+                    if (op == "rename" && db.Q("select 1 from ProfileItem where Subid=? and Remarks=? and IndexId<>?", p.Sub, name, p.Id).Count != 0)
                         throw new Hint("名称已存在，换个名字试试。");
-                    if (op == "create")
+                    if (insert)
                     {
-                        if (!db.Q("select 1 from SubItem where Id=? and Enabled=1", p.Sub).Any())
-                            throw new Hint("订阅已停用或删除。");
-                        if (db.Q("select 1 from SubItem where Id=? and (coalesce(PrevProfile,'')<>'' or coalesce(NextProfile,'')<>'')", p.Sub).Any())
-                            throw new Hint("这个订阅已配置前置或后置代理，暂时不能使用独立选路。");
+                        // 备份与写入之间可能发生订阅更新，必须在写锁内再次核对。
+                        RequireSubscription(p, db);
+                        CheckVacancy(p, db);
                         db.Q(@"insert into ProfileItem(IndexId,ConfigType,CoreType,ConfigVersion,Subid,IsSub,DisplayLog,Remarks,Address,Port,Password,Username,Network,StreamSecurity,AllowInsecure,Sni,Alpn,Fingerprint,ProtoExtra,MuxEnabled,AlterId)
                     values(?,4,2,4,?,0,1,?,'127.0.0.1',?,?,?,'raw','','','','','','{}',0,0)", p.Id, p.Sub, name, p.Port.ToString(), J.Random(24), p.Owner);
-                        db.Q("insert into ProfileExItem(IndexId,Delay,Speed,Sort) values(?,0,0,0)", p.Id);
+                        // v2rayN 删除节点后有时会保留统计记录。已有记录原样保留。
+                        if (op != "repair" || !db.Q("select 1 from ProfileExItem where IndexId=?", p.Id).Any())
+                            db.Q("insert into ProfileExItem(IndexId,Delay,Speed,Sort) values(?,0,0,0)", p.Id);
                         Entry(p, db);
                     }
                     else if (op == "rename")

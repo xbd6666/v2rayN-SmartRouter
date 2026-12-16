@@ -16,6 +16,13 @@ namespace QZ
 {
     partial class Desk
     {
+        internal Func<string, bool> TestConfirm;
+        internal Engine TestCurrent => E;
+        internal void TestToggle() => Toggle();
+        internal void TestDelete() => Delete(E);
+        internal void TestRecover() => Recover();
+        internal void TestNotify() => NotifyEntryFailures();
+
         // Render only synthetic data. Never auto-detect v2rayN or read a user's profile.
         public static void Demo(string folder)
         {
@@ -197,6 +204,146 @@ namespace QZ
             l2.Stop();
         }
 
+        static void RepairChecks(Source src, string sub, string tmp)
+        {
+            var policy = src.Create(sub, "Repair example", Options.Preset(2), new List<string> { "excluded" });
+            var second = src.Create(sub, "Other policy", new Options(), new List<string>());
+            var config = new Local { Root = src.Root, Policies = new List<Policy> { policy, second } };
+            config.Save();
+            var active = src.Active();
+            var desk = new Desk(config, true);
+            var engine = desk.TestCurrent;
+            engine.H.Bytes = 123456;
+            engine.Save();
+            var history = File.ReadAllBytes(engine.FileName);
+            string password, other;
+            using (var db = new Db(src.Database))
+            {
+                password = src.Entry(policy, db)["Password"];
+                other = J.Text(src.Entry(second, db));
+            }
+
+            void Execute(string sql, params string[] values)
+            {
+                using (var db = new Db(src.Database, true))
+                    db.Q(sql, values);
+            }
+
+            void Drop()
+            {
+                Execute("delete from ProfileItem where IndexId=?", policy.Id);
+            }
+
+            void ExpectFailure(Action action, string expected)
+            {
+                try
+                {
+                    action();
+                }
+                catch (Hint ex)
+                {
+                    OK(ex.Message.Contains(expected), "blocked " + expected);
+                    return;
+                }
+                throw new Exception("Expected failure for " + expected);
+            }
+
+            Drop();
+            Execute("update ProfileExItem set Delay=175,Speed=1.23,Sort=9 where IndexId=?", policy.Id);
+            engine.InspectEntry();
+            OK(engine.EntryFailure is MissingEntry && !engine.Running, "missing profile is distinguished from a mismatched profile");
+            desk.Capture(tmp, "missing", 1, 925, 720, 96);
+            var before = File.ReadAllBytes(src.Database);
+            desk.TestConfirm = text => false;
+            desk.TestToggle();
+            OK(!engine.Running && File.ReadAllBytes(src.Database).SequenceEqual(before), "cancelled start leaves database untouched");
+            var original = J.Text(policy);
+            string blockedBackup = Path.Combine(src.Root, "backups-held");
+            Directory.Move(src.BackupDir, blockedBackup);
+            try
+            {
+                File.WriteAllText(src.BackupDir, "temporary test file");
+                bool failed = false;
+                try
+                {
+                    src.Repair(policy);
+                }
+                catch (IOException)
+                {
+                    failed = true;
+                }
+                OK(failed && File.ReadAllBytes(src.Database).SequenceEqual(before), "backup failure prevents any database changes");
+            }
+            finally
+            {
+                File.Delete(src.BackupDir);
+                Directory.Move(blockedBackup, src.BackupDir);
+            }
+            int backups = Directory.GetDirectories(src.BackupDir).Length;
+            desk.TestConfirm = text => text.Contains("重建入口");
+            desk.TestRecover();
+            OK(Directory.GetDirectories(src.BackupDir).Length == backups + 1, "repair creates one backup");
+            OK(!engine.Running && engine.EntryFailure == null && J.Text(policy) == original, "repair through rebind keeps port, ID, preferences and exclusions");
+            OK(File.ReadAllBytes(engine.FileName).SequenceEqual(history), "repair preserves history file");
+            using (var db = new Db(src.Database))
+            {
+                var repaired = src.Entry(policy, db);
+                var stats = db.Q("select Delay,Sort from ProfileExItem where IndexId=?", policy.Id).Single();
+                OK(repaired["Password"] != password && repaired["Remarks"] == policy.Name && stats.Int("Sort") == 9 && stats.Int("Delay") == 175,
+                    "new authentication and existing statistics");
+                OK(J.Text(src.Entry(second, db)) == other && src.Active() == active, "unrelated policy and selected node unchanged");
+            }
+            ExpectFailure(() => src.Repair(policy), "已有记录");
+            Execute("update ProfileItem set Address='example.org' where IndexId=?", policy.Id);
+            engine.InspectEntry();
+            OK(engine.EntryFailure != null && !(engine.EntryFailure is MissingEntry), "foreign row with matching ID is never repairable");
+            ExpectFailure(() => desk.TestToggle(), "不符");
+            ExpectFailure(() => src.Change(policy, "delete", policy.Name), "不符");
+            Drop();
+            using (var occupied = new Relay(policy.Port))
+                ExpectFailure(() => src.Repair(policy), "被占用");
+            Execute("update ProfileItem set Remarks=? where IndexId=?", policy.Name, second.Id);
+            ExpectFailure(() => src.Repair(policy), "同名");
+            Execute("update ProfileItem set Remarks=?,Username=? where IndexId=?", second.Name, policy.Owner, second.Id);
+            ExpectFailure(() => src.Repair(policy), "已有记录");
+            Execute("update ProfileItem set Username=?,Port=? where IndexId=?", second.Owner, policy.Port.ToString(), second.Id);
+            ExpectFailure(() => src.Repair(policy), "其他本机入口");
+            Execute("update ProfileItem set Port=? where IndexId=?", second.Port.ToString(), second.Id);
+            Execute("update SubItem set Enabled=0 where Id=?", sub);
+            ExpectFailure(() => src.Repair(policy), "停用或删除");
+            Execute("update SubItem set Enabled=1,PrevProfile='chain' where Id=?", sub);
+            ExpectFailure(() => src.Repair(policy), "前置");
+            Execute("update SubItem set PrevProfile='' where Id=?", sub);
+            var invalid = J.Parse<Policy>(J.Text(policy));
+            invalid.Owner = "foreign";
+            ExpectFailure(() => src.Repair(invalid), "归属");
+
+            Execute("delete from ProfileExItem where IndexId=?", policy.Id);
+            Execute("create trigger test_fail before insert on ProfileExItem begin select raise(abort,'test'); end");
+            ExpectFailure(() => src.Repair(policy), "SQLite");
+            Execute("drop trigger test_fail");
+            using (var db = new Db(src.Database))
+                OK(db.Q("select 1 from ProfileItem where IndexId=?", policy.Id).Count == 0, "failed statistics insert rolls back main row");
+            src.Repair(policy);
+            using (var db = new Db(src.Database))
+                OK(db.Q("select 1 from ProfileExItem where IndexId=?", policy.Id).Count == 1, "repair creates missing statistics");
+            using (var occupied = new Relay(policy.Port))
+                ExpectFailure(() => engine.Start(), "被占用");
+            Drop();
+            var savedGui = File.ReadAllBytes(src.Gui);
+            J.Save(src.Gui, new { IndexId = policy.Id });
+            desk.TestConfirm = text => true;
+            ExpectFailure(() => desk.TestDelete(), "其他节点");
+            File.WriteAllBytes(src.Gui, savedGui);
+            desk.TestConfirm = text => text.Contains("只移除");
+            before = File.ReadAllBytes(src.Database);
+            desk.TestDelete();
+            OK(File.ReadAllBytes(src.Database).SequenceEqual(before) && Local.Load().Policies.Single().Id == second.Id
+               && !File.Exists(engine.FileName), "local-only deletion leaves v2rayN intact");
+            src.Change(second, "delete", second.Name);
+            OK(src.Orphans().Count == 0 && src.Active() == active, "all test profiles cleaned up");
+        }
+
         static Source Clone(Source src, string target)
         {
             var root = Path.GetFullPath(target);
@@ -358,6 +505,7 @@ namespace QZ
                 OK(nodes.Count > 1, "compatible candidates " + nodes.Count);
                 if (args[0] == "ui" || args[0] == "full")
                 {
+                    RepairChecks(other, sid, tmp);
                     var empty = new Desk(new Local { Root = other.Root }, true);
                     empty.Capture(tmp, "welcome", 1, 930, 650, 96);
                     var sample = other.Create(sid, "示例 - 智能优选", new Options(), new List<string>());
@@ -471,6 +619,40 @@ namespace QZ
                             OK(Wait(() => engine.LastSync > beforeCrash && engine.Target != 0, 30000), "isolated child crash and recovery");
                             engine.Stop();
                             OK(!engine.Running, "stop and flush");
+
+                            // 模拟启动前意外移除，复用图形界面的确认与启动流程。
+                            using (var db = new Db(other.Database, true))
+                                db.Q("delete from ProfileItem where IndexId=?", sample.Id);
+                            var repairDesk = new Desk(config, true);
+                            repairDesk.TestConfirm = text => text.Contains("重建入口") && text.Contains("继续");
+                            using (var restored = repairDesk.TestCurrent)
+                            {
+                                repairDesk.TestToggle();
+                                OK(restored.P.Enabled && SpinWait.SpinUntil(() => restored.Target > 0, 45000),
+                                    "confirm missing entry and continue real startup");
+                                string auth;
+                                using (var db = new Db(other.Database))
+                                    auth = other.Entry(sample, db)["Password"];
+                                OK(Probe.Run(sample.Port, sample.Owner, auth, 0, CancellationToken.None, false, 9000).Ok
+                                    || Probe.Run(sample.Port, sample.Owner, auth, 0, CancellationToken.None, true, 9000).Ok,
+                                    "recreated profile accepts authenticated HTTPS");
+                                int failures;
+                                lock (restored.Gate)
+                                    failures = restored.H.Events.Count(ev => ev.Kind == "异常");
+                                using (var db = new Db(other.Database, true))
+                                    db.Q("delete from ProfileItem where IndexId=?", sample.Id);
+                                restored.FastRefresh = true;
+                                OK(SpinWait.SpinUntil(() => !restored.Running, 20000) && restored.EntryFailure is MissingEntry
+                                    && restored.Listen == 0 && restored.H.Events.Count(ev => ev.Kind == "异常") == failures + 1,
+                                    "runtime removal closes affected listener and records one actionable error");
+                                repairDesk.TestNotify();
+                                repairDesk.TestNotify();
+                                OK(!Local.Load().Policies.Single().Enabled && !restored.P.Enabled && other.Active() == old,
+                                    "runtime failure clears resume once and preserves v2rayN selection");
+                                repairDesk.TestConfirm = text => text.Contains("重建入口");
+                                repairDesk.TestRecover();
+                                OK(!restored.Running && restored.EntryFailure == null, "recover after runtime failure");
+                            }
                             Console.WriteLine("test bytes=" + engine.H.Bytes);
                         }
 

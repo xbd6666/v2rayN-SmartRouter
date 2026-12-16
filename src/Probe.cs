@@ -114,7 +114,7 @@ namespace QZ
                         using (var ssl = new SslStream(s, false))
                         {
                             ssl.AuthenticateAsClient(host, null, SslProtocols.Tls12, false);
-                            var req = Encoding.ASCII.GetBytes("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Qingzhou/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n");
+                            var req = Encoding.ASCII.GetBytes("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Qingzhou/1.0.1\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n");
                             ssl.Write(req, 0, req.Length);
                             var input = new BufferedStream(ssl, 16384);
                             var status = Line(input).Split(' ');

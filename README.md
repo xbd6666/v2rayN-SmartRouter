@@ -1,8 +1,8 @@
 # 轻舟 · v2rayN 智能选路助手
 
-**简体中文** · [English](README_EN.md)　|　[下载 v1.0 源码](https://github.com/xbd6666/v2rayN-SmartRouter/archive/refs/tags/v1.0.zip) · [更新记录](CHANGELOG.md)
+**简体中文** · [English](README_EN.md)　|　[已发布的 v1.0 源码](https://github.com/xbd6666/v2rayN-SmartRouter/archive/refs/tags/v1.0.zip) · [更新记录](CHANGELOG.md)
 
-[![v1.0](https://img.shields.io/badge/version-1.0-087f68)](https://github.com/xbd6666/v2rayN-SmartRouter/releases/tag/v1.0)
+[![v1.0.1](https://img.shields.io/badge/version-1.0.1-087f68)](CHANGELOG.md)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-1769aa)
 ![.NET Framework 4.8](https://img.shields.io/badge/.NET_Framework-4.8-6247aa)
 [![MIT](https://img.shields.io/badge/license-MIT-087f68)](LICENSE)
@@ -69,11 +69,15 @@
 
 - 健康检查通过候选节点访问 `www.google.com/generate_204`，失败后尝试 `cp.cloudflare.com/generate_204`。下载测试访问 `speed.cloudflare.com/__down`，只计响应体字节，不保存下载内容。站点不可达会影响判断。
 - 轻舟用本机回环端口和账号认证，通过标准输入把配置交给独立的 Xray 进程。只使用自己信任的 v2rayN 和内核。项目不附带订阅、节点或第三方程序。
-- 创建、改名、删除入口前会在 v2rayN 的 `backups` 下备份数据库和界面配置。请勿公开这些备份、`guiConfigs`、`Local` 或本机 SOCKS 凭据。报告问题可用「工具 → 导出脱敏日志」，发送前请自行检查。
+- 创建、修复、改名、删除入口前会在 v2rayN 的 `backups` 下备份数据库和界面配置。请勿公开这些备份、`guiConfigs`、`Local` 或本机 SOCKS 凭据。报告问题可用「工具 → 导出脱敏日志」，发送前请自行检查。
 
 ## 常见问题
 
 **为什么有些节点被跳过？** 支持常见的 VLESS / Trojan 配合 TLS 或 Reality，传输支持 RAW、HTTP 头和 XHTTP。也支持固定端口的 TLS Hysteria2 和 Salamander。TUIC、AnyTLS、跳端口、允许不安全证书、复杂证书配置、自定义 XHTTP 参数及前置或后置代理等暂不支持。传输配置改变后可能需要重新排除节点。
+
+**看到「本机入口已丢失」怎么办？** 从 1.0.1 起，在「策略管理」点该策略的「修复入口」。也可以直接点「启动」，确认修复后继续启动。轻舟会备份配置，沿用原端口、策略编号、历史和偏好，重新生成入口密码。v2rayN 当前所选节点保持不变。修复后如果列表没刷新，请切换一次订阅标签。
+
+如果入口被删，正在运行的策略会在下次同步时停止并提示。遇到同名、同端口、账号或编号冲突时，先核对原订阅和目录，轻舟不会覆盖其他记录。只想放弃失效策略时可选择「删除」，确认只移除本地设置和历史。若该策略仍被 v2rayN 选中，请先切换到其他可用节点。
 
 **看不到入口，或一直没有可用节点？** 先切换一次订阅标签再切回来。仍未刷新时，等可以短暂离线再正常重开 v2rayN，避免重复创建。检查订阅是否启用，再到轻舟「工具 → 检查环境」。检查 TUN、路由和防火墙是否允许 Xray 联网。
 
